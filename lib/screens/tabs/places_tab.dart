@@ -1,7 +1,6 @@
 // lib/screens/tabs/places_tab.dart
 // List of places: tick visited, filter, edit, delete, open in Maps.
-
-import 'dart:io';
+import '../../widgets/photo_strip.dart';
 
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
@@ -25,20 +24,20 @@ class PlacesTab extends StatefulWidget {
 class _PlacesTabState extends State<PlacesTab> {
   _PlaceFilter _filter = _PlaceFilter.all;
 
-  Future<void> _openForm(BuildContext context, {Place? place}) async {
+    Future<void> _openForm(BuildContext context, {Place? place}) async {
     final content = context.read<TripContentProvider>();
-    final result = await Navigator.push<Place>(
+    final result = await Navigator.push<PlaceFormResult>(
       context,
       MaterialPageRoute(
-        builder: (_) => PlaceFormScreen(tripId: content.tripId, place: place),
+        builder: (_) => PlaceFormScreen(
+          tripId: content.tripId,
+          place: place,
+          existingPhotos: place == null ? const [] : content.photosOf(place.id!),
+        ),
       ),
     );
     if (result == null) return;
-    if (place == null) {
-      await content.addPlace(result);
-    } else {
-      await content.updatePlace(result);
-    }
+    await content.savePlace(result.place, result.photoPaths);
   }
 
   Future<void> _delete(BuildContext context, Place place) async {
@@ -194,13 +193,10 @@ class _PlacesTabState extends State<PlacesTab> {
             ),
             onTap: () => _openForm(context, place: place),
           ),
-          if (place.photoPath != null)
-            Image.file(
-              File(place.photoPath!),
-              height: 140,
-              width: double.infinity,
-              fit: BoxFit.cover,
-              errorBuilder: (_, __, ___) => const SizedBox.shrink(),
+          if (content.photosOf(place.id!).isNotEmpty)
+            Padding(
+              padding: const EdgeInsets.fromLTRB(12, 0, 12, 12),
+              child: PhotoStrip(paths: content.photosOf(place.id!), height: 110),
             ),
         ],
       ),

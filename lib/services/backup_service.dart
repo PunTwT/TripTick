@@ -23,6 +23,7 @@ class BackupService {
     DatabaseHelper.tableTrips,
     DatabaseHelper.tableItineraryDays,
     DatabaseHelper.tablePlaces,
+    DatabaseHelper.tablePlacePhotos,
     DatabaseHelper.tableExpenses,
     DatabaseHelper.tablePackingItems,
   ];

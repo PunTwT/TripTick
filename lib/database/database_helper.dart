@@ -1,41 +1,32 @@
 // lib/database/database_helper.dart
-// This class opens the SQLite database and creates all the tables.
-// We use the "Singleton" pattern: the whole app shares ONE DatabaseHelper
-// and ONE open database connection.
+// Opens the SQLite database and creates the tables.
+// Version 2 adds the "place_photos" table (many photos per place).
 
 import 'package:path/path.dart';
 import 'package:sqflite/sqflite.dart';
 
 class DatabaseHelper {
-  // ---- Singleton setup ----
-  // The private constructor (_internal) stops other files from writing
-  // DatabaseHelper() and creating a second copy.
   DatabaseHelper._internal();
   static final DatabaseHelper instance = DatabaseHelper._internal();
 
-  // ---- Database settings ----
   static const String _dbName = 'triptick.db';
-  static const int _dbVersion = 1; // raise this number when tables change
+  static const int _dbVersion = 2; // was 1; raised because we added a table
 
-  // ---- Table names (constants avoid typing mistakes in other files) ----
   static const String tableTrips = 'trips';
   static const String tablePlaces = 'places';
+  static const String tablePlacePhotos = 'place_photos'; // NEW
   static const String tableExpenses = 'expenses';
   static const String tablePackingItems = 'packing_items';
   static const String tableItineraryDays = 'itinerary_days';
 
-  // The open database. It is null until the first time we need it.
   Database? _database;
 
-  // Other files call "await DatabaseHelper.instance.database".
-  // If the database is already open we reuse it, otherwise we open it now.
   Future<Database> get database async {
     if (_database != null) return _database!;
     _database = await _initDatabase();
     return _database!;
   }
 
-  // Finds the right folder on the phone and opens (or creates) the file.
   Future<Database> _initDatabase() async {
     final String folder = await getDatabasesPath();
     final String path = join(folder, _dbName);
@@ -49,21 +40,14 @@ class DatabaseHelper {
     );
   }
 
-  // Runs every time the database is opened, BEFORE onCreate.
-  // SQLite ignores foreign keys by default, so we must turn them on.
-  // Without this line, "ON DELETE CASCADE" would NOT work.
+  // SQLite ignores foreign keys by default, so we turn them on.
+  // Without this line, ON DELETE CASCADE would NOT work.
   Future<void> _onConfigure(Database db) async {
     await db.execute('PRAGMA foreign_keys = ON');
   }
 
-  // Runs only ONCE, the first time the database file is created.
+  // Runs only once, when a brand new database file is created.
   Future<void> _onCreate(Database db, int version) async {
-    // Note about booleans: SQLite has no true/false type,
-    // so we store them as INTEGER: 0 = false, 1 = true.
-    // Note about dates: we store them as TEXT in ISO format
-    // (example: 2026-12-25), which sorts correctly.
-
-    // 1) trips: the parent table. Every other table points to it.
     await db.execute('''
       CREATE TABLE $tableTrips (
         id         INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -79,8 +63,6 @@ class DatabaseHelper {
       )
     ''');
 
-    // 2) itinerary_days: created BEFORE places, because places.day_id
-    //    points to this table and the target table must exist first.
     await db.execute('''
       CREATE TABLE $tableItineraryDays (
         id         INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -93,7 +75,6 @@ class DatabaseHelper {
       )
     ''');
 
-    // 3) places: belong to a trip, and optionally to one itinerary day.
     await db.execute('''
       CREATE TABLE $tablePlaces (
         id            INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -114,7 +95,9 @@ class DatabaseHelper {
       )
     ''');
 
-    // 4) expenses: money actually spent on a trip.
+    // The photos table is created after "places" because it points to it.
+    await _createPlacePhotosTable(db);
+
     await db.execute('''
       CREATE TABLE $tableExpenses (
         id       INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -128,7 +111,6 @@ class DatabaseHelper {
       )
     ''');
 
-    // 5) packing_items: things to pack for a trip.
     await db.execute('''
       CREATE TABLE $tablePackingItems (
         id        INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -141,11 +123,35 @@ class DatabaseHelper {
     ''');
   }
 
-  // Runs when you raise _dbVersion. Empty for now; it is the place where
-  // we would add ALTER TABLE commands if the tables change later.
-  Future<void> _onUpgrade(Database db, int oldVersion, int newVersion) async {}
+  // One photo = one row. Many rows can have the same place_id,
+  // so one place can have many photos.
+  Future<void> _createPlacePhotosTable(DatabaseExecutor db) async {
+    await db.execute('''
+      CREATE TABLE $tablePlacePhotos (
+        id         INTEGER PRIMARY KEY AUTOINCREMENT,
+        place_id   INTEGER NOT NULL,
+        photo_path TEXT NOT NULL,
+        FOREIGN KEY (place_id) REFERENCES $tablePlaces (id)
+          ON DELETE CASCADE
+      )
+    ''');
+  }
 
-  // Closes the connection (useful for tests).
+  // Runs when the phone has an OLDER database than _dbVersion.
+  Future<void> _onUpgrade(Database db, int oldVersion, int newVersion) async {
+    if (oldVersion < 2) {
+      await _createPlacePhotosTable(db);
+
+      // Move the old single photo of each place into the new table.
+      await db.execute('''
+        INSERT INTO $tablePlacePhotos (place_id, photo_path)
+        SELECT id, photo_path FROM $tablePlaces
+        WHERE photo_path IS NOT NULL AND photo_path != ''
+      ''');
+      await db.execute('UPDATE $tablePlaces SET photo_path = NULL');
+    }
+  }
+
   Future<void> close() async {
     await _database?.close();
     _database = null;

@@ -3,7 +3,9 @@
 // Created by TripDetailScreen, so it exists only while that screen is open.
 
 import 'package:flutter/foundation.dart';
+import 'dart:io';
 
+import '../repositories/place_photo_repository.dart';
 import '../models/expense.dart';
 import '../models/itinerary_day.dart';
 import '../models/packing_item.dart';
@@ -24,12 +26,14 @@ class TripContentProvider extends ChangeNotifier {
   final _expenseRepo = ExpenseRepository();
   final _packingRepo = PackingItemRepository();
   final _dayRepo = ItineraryDayRepository();
+  final _photoRepo = PlacePhotoRepository();
 
   Trip? trip;
   List<Place> places = [];
   List<Expense> expenses = [];
   List<PackingItem> packingItems = [];
   List<ItineraryDay> days = [];
+  Map<int, List<String>> photosByPlace = {};
   bool isLoading = true;
 
   // Safety: if the screen closes while a database call is still running,
@@ -48,12 +52,20 @@ class TripContentProvider extends ChangeNotifier {
   }
 
   /// Reads everything of this trip from the database.
-  Future<void> load() async {
+    Future<void> load() async {
     trip = await _tripRepo.getById(tripId);
     places = await _placeRepo.getByTripId(tripId);
     expenses = await _expenseRepo.getByTripId(tripId);
     packingItems = await _packingRepo.getByTripId(tripId);
     days = await _dayRepo.getByTripId(tripId);
+
+    // Group the photos of this trip by place id.
+    final photoRows = await _photoRepo.getByTripId(tripId);
+    photosByPlace = {};
+    for (final photo in photoRows) {
+      photosByPlace.putIfAbsent(photo.placeId, () => []).add(photo.photoPath);
+    }
+
     isLoading = false;
     notifyListeners();
   }
@@ -69,9 +81,44 @@ class TripContentProvider extends ChangeNotifier {
     await load();
   }
 
-  Future<void> deletePlace(int id) async {
-    await _placeRepo.delete(id);
+  List<String> photosOf(int placeId) => photosByPlace[placeId] ?? const [];
+
+  // Saves a place AND its photos (new place or edit).
+  Future<void> savePlace(Place place, List<String> photoPaths) async {
+    final int placeId;
+    List<String> oldPaths = [];
+
+    if (place.id == null) {
+      placeId = await _placeRepo.insert(place); // new: we get the new id
+    } else {
+      placeId = place.id!;
+      oldPaths = photosOf(placeId);
+      await _placeRepo.update(place);
+    }
+
+    await _photoRepo.replaceForPlace(placeId, photoPaths);
+
+    // Photos the user removed: delete their files to free space.
+    await _deleteFiles(oldPaths.where((p) => !photoPaths.contains(p)));
     await load();
+  }
+
+  Future<void> deletePlace(int id) async {
+    final oldPaths = photosOf(id);
+    await _placeRepo.delete(id); // cascade also deletes its place_photos rows
+    await _deleteFiles(oldPaths);
+    await load();
+  }
+
+  Future<void> _deleteFiles(Iterable<String> paths) async {
+    for (final path in paths) {
+      try {
+        final file = File(path);
+        if (await file.exists()) await file.delete();
+      } catch (_) {
+        // If a file cannot be deleted, we just ignore it.
+      }
+    }
   }
 
   Future<void> toggleVisited(Place place) =>

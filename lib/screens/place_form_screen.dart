@@ -1,8 +1,7 @@
 // lib/screens/place_form_screen.dart
 // Add/edit a place: name, city, category, must-visit, visited,
-// map link, note and photo (Step 10). Returns the Place with Navigator.pop.
-
-import 'dart:io';
+// map link, note and MANY photos.
+// Returns a PlaceFormResult (the place + its photo paths) with Navigator.pop.
 
 import 'package:flutter/material.dart';
 import 'package:image_picker/image_picker.dart';
@@ -10,12 +9,27 @@ import 'package:image_picker/image_picker.dart';
 import '../models/place.dart';
 import '../utils/constants.dart';
 import '../utils/photo_helper.dart';
+import '../widgets/photo_strip.dart';
+
+/// What the form gives back to the caller.
+class PlaceFormResult {
+  final Place place;
+  final List<String> photoPaths;
+
+  const PlaceFormResult(this.place, this.photoPaths);
+}
 
 class PlaceFormScreen extends StatefulWidget {
   final int tripId;
   final Place? place; // null = new place
+  final List<String> existingPhotos; // photos already saved for this place
 
-  const PlaceFormScreen({super.key, required this.tripId, this.place});
+  const PlaceFormScreen({
+    super.key,
+    required this.tripId,
+    this.place,
+    this.existingPhotos = const [],
+  });
 
   @override
   State<PlaceFormScreen> createState() => _PlaceFormScreenState();
@@ -30,7 +44,7 @@ class _PlaceFormScreenState extends State<PlaceFormScreen> {
   String? _category;
   late bool _isMustVisit;
   late bool _isVisited;
-  String? _photoPath;
+  late List<String> _photoPaths; // our own editable copy
 
   bool get _isEdit => widget.place != null;
 
@@ -45,7 +59,7 @@ class _PlaceFormScreenState extends State<PlaceFormScreen> {
     _category = p?.category;
     _isMustVisit = p?.isMustVisit ?? false;
     _isVisited = p?.isVisited ?? false;
-    _photoPath = p?.photoPath;
+    _photoPaths = List<String>.of(widget.existingPhotos);
   }
 
   @override
@@ -62,15 +76,30 @@ class _PlaceFormScreenState extends State<PlaceFormScreen> {
     return t.isEmpty ? null : t;
   }
 
-  Future<void> _pickPhoto(ImageSource source) async {
+  void _showError(Object e) {
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(content: Text('Could not get the photo: $e')),
+    );
+  }
+
+  Future<void> _takePhoto() async {
     try {
-      final path = await pickAndSavePhoto(source);
-      if (path != null && mounted) setState(() => _photoPath = path);
+      final path = await pickAndSavePhoto(ImageSource.camera);
+      if (path != null && mounted) setState(() => _photoPaths.add(path));
     } catch (e) {
-      if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('Could not get the photo: $e')),
-      );
+      _showError(e);
+    }
+  }
+
+  Future<void> _pickFromGallery() async {
+    try {
+      final paths = await pickAndSaveMultiplePhotos();
+      if (paths.isNotEmpty && mounted) {
+        setState(() => _photoPaths.addAll(paths));
+      }
+    } catch (e) {
+      _showError(e);
     }
   }
 
@@ -86,11 +115,11 @@ class _PlaceFormScreenState extends State<PlaceFormScreen> {
       isMustVisit: _isMustVisit,
       isVisited: _isVisited,
       note: _emptyToNull(_noteController.text),
-      photoPath: _photoPath,
+      photoPath: null, // photos now live in the place_photos table
       mapLink: _emptyToNull(_linkController.text),
       dayId: widget.place?.dayId, // keep the itinerary day when editing
     );
-    Navigator.pop(context, place);
+    Navigator.pop(context, PlaceFormResult(place, _photoPaths));
   }
 
   @override
@@ -173,39 +202,32 @@ class _PlaceFormScreenState extends State<PlaceFormScreen> {
               ),
             ),
             const SizedBox(height: 16),
-            if (_photoPath != null)
-              ClipRRect(
-                borderRadius: BorderRadius.circular(12),
-                child: Image.file(
-                  File(_photoPath!),
-                  height: 200,
-                  width: double.infinity,
-                  fit: BoxFit.cover,
-                  errorBuilder: (_, __, ___) => const SizedBox(
-                    height: 80,
-                    child: Center(child: Text('Photo file not found')),
-                  ),
-                ),
+            Text(
+              'Photos (${_photoPaths.length})',
+              style: Theme.of(context).textTheme.titleSmall,
+            ),
+            const SizedBox(height: 8),
+            if (_photoPaths.isNotEmpty) ...[
+              PhotoStrip(
+                paths: _photoPaths,
+                height: 120,
+                onRemove: (path) => setState(() => _photoPaths.remove(path)),
               ),
+              const SizedBox(height: 8),
+            ],
             Wrap(
               spacing: 8,
               children: [
                 OutlinedButton.icon(
-                  onPressed: () => _pickPhoto(ImageSource.camera),
+                  onPressed: _takePhoto,
                   icon: const Icon(Icons.photo_camera_outlined),
                   label: const Text('Camera'),
                 ),
                 OutlinedButton.icon(
-                  onPressed: () => _pickPhoto(ImageSource.gallery),
+                  onPressed: _pickFromGallery,
                   icon: const Icon(Icons.photo_library_outlined),
-                  label: const Text('Gallery'),
+                  label: const Text('Gallery (many)'),
                 ),
-                if (_photoPath != null)
-                  TextButton.icon(
-                    onPressed: () => setState(() => _photoPath = null),
-                    icon: const Icon(Icons.delete_outline),
-                    label: const Text('Remove photo'),
-                  ),
               ],
             ),
             const SizedBox(height: 24),
